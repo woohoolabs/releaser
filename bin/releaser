@@ -23,15 +23,63 @@ function validate_version {
     fi
 }
 
-function validate_change_log {
-    local today=`date +"%Y-%m-%d"`
-    local count=`grep -c -E "^##[[:space:]]*$1[[:space:]]*-[[:space:]]*$today$" ./CHANGELOG.md`
+function changelog_section {
+    local revision=$1 version=$2 date=$3
+    git show "$revision:CHANGELOG.md" | awk -v version="$version" -v date="$date" '
+        /^ ? ? ?(```|~~~)/ {
+            marker = $0
+            sub(/^ */, "", marker)
+            char = substr(marker, 1, 1)
+            match(marker, /^`+|^~+/)
+            markerWidth = RLENGTH
+            if (!fence) {
+                fence = char
+                width = markerWidth
+            } else if (char == fence && markerWidth >= width && substr(marker, markerWidth + 1) ~ /^[[:space:]]*$/) {
+                fence = ""
+            }
+            if (found) { started = 1; print }
+            next
+        }
+        !fence && /^##[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+/ {
+            if (found) exit
+            heading = $0
+            sub(/^##[[:space:]]*/, "", heading)
+            if (substr(heading, 1, length(version)) == version) {
+                suffix = substr(heading, length(version) + 1)
+                if (sub(/^[[:space:]]*-[[:space:]]*/, "", suffix) && suffix == date) found = 1
+            }
+            next
+        }
+        found && (started || /[^[:space:]]/) { started = 1; print }
+        END { if (!found) exit 1 }
+    '
+}
 
-    if (( "$count" > 0 )); then
-        echo "    - The CHANGELOG.md file has been validated successfully"
+function publish_github_release {
+    local version=$1 release_date=$2 notes remote url repository
+    local -a options=()
+    command -v gh >/dev/null || error "Install the GitHub CLI (gh) to publish the GitHub Release. The tag is already published."
+    notes=$(changelog_section "$version" "$version" "$release_date") || error "Cannot read the release notes from tag $version."
+    [[ "$notes" =~ [^[:space:]] ]] || error "The changelog section for $version is empty."
+
+    if [[ -n ${GH_REPO:-} ]]; then
+        repository=$GH_REPO
     else
-        error "The CHANGELOG.md file has not been updated with the release date of $today for version $1."
+        remote=$(git for-each-ref --format='%(push:remotename)' "$(git symbolic-ref HEAD)")
+        url=$(git remote get-url --push "${remote:-origin}")
+        if [[ $url =~ ^(https?://([^/@]+@)?|ssh://([^/@]+@)?|[^/@:]+@)([^/:]+)[:/]([^/]+/[^/]+)/?$ ]]; then
+            repository="${BASH_REMATCH[4]}/${BASH_REMATCH[5]%.git}"
+        else
+            error "Cannot identify the GitHub repository for the push remote. Set GH_REPO to HOST/OWNER/REPO."
+        fi
     fi
+
+    if [[ ${version%%+*} == *-* ]]; then
+        options+=(--prerelease)
+    fi
+    printf '%s\n' "$notes" | gh release create "$version" --repo "$repository" --verify-tag \
+        --title "$version" --notes-file - "${options[@]}"
 }
 
 function command_version {
@@ -80,7 +128,10 @@ CHECKLIST:
     fi
 
     echo -e "\nVALIDATING..."
-    validate_change_log "$version"
+    local release_date
+    release_date=$(date +%Y-%m-%d)
+    changelog_section HEAD "$version" "$release_date" >/dev/null || error "Commit the CHANGELOG.md section for version $version dated $release_date before tagging."
+    echo "    - The CHANGELOG.md file has been validated successfully"
 
     git tag ${signing:+ -s} -m "Release version $version" "$version"
 
@@ -94,6 +145,11 @@ CHECKLIST:
     fi
 
     git push --follow-tags
+
+    if read -p "Publish a GitHub Release for '$version' from its changelog (y/N)? " -n 1 -r && [[ $REPLY =~ ^[Yy]$ ]]; then
+        echo
+        publish_github_release "$version" "$release_date"
+    fi
 }
 
 case $1 in

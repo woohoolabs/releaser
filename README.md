@@ -38,8 +38,12 @@ by default.
 If you want to release a package, run the following script (if you use Composer to download Releaser):
 
 ```bash
-$ ./vendor/bin/releaser
+$ ./vendor/bin/releaser release
 ```
+
+After pushing the tag, answer the final prompt with `y` to publish a GitHub Release. This step uses the authenticated GitHub CLI
+and copies the notes from the tagged `## VERSION - YYYY-MM-DD` section of CHANGELOG.md. A prerelease version is marked as a prerelease on GitHub.
+For a custom remote URL, set `GH_REPO` to the GitHub repository receiving the tag.
 
 ## Versioning
 

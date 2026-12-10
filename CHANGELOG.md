@@ -2,6 +2,9 @@
 
 ADDED:
 
+- Optionally publish a GitHub Release from the tagged changelog after pushing the tag.
+- Check Composer metadata and the command-line interface on PHP 8.5 and 8.6.
+
 CHANGED:
 
 REMOVED:
