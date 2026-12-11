@@ -1,11 +1,14 @@
-## 1.3.0 - unreleased
+## Unreleased
 
 ADDED:
 
+- Create and tag a `Release <version>` commit, omitting empty changelog categories. Open the next changelog entry in a separate `Bump version` commit and push both commits with the tag.
 - Optionally publish a GitHub Release from the tagged changelog after pushing the tag.
 - Check Composer metadata and the command-line interface on PHP 8.5 and 8.6.
 
 CHANGED:
+
+- Start CHANGELOG.md with `# Unreleased` or `## Unreleased` before running Releaser. (__**BREAKING CHANGE**__)
 
 REMOVED:
 

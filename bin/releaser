@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-set -e
+set -eo pipefail
 
 RELEASER_VERSION=1.0.0
-RELEASER_ROOT=$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )
 SEMVER_REGEX="^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(\\-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
 
 function error {
@@ -11,7 +10,9 @@ function error {
 }
 
 function print_last_version {
-    echo -e "Last tag: `git describe --abbrev=0 --tags`"
+    local last_tag
+    last_tag=$(git describe --abbrev=0 --tags 2>/dev/null) || last_tag="none"
+    echo "Last tag: $last_tag"
 }
 
 function validate_version {
@@ -23,51 +24,148 @@ function validate_version {
     fi
 }
 
-function changelog_section {
-    local revision=$1 version=$2 date=$3
-    git show "$revision:CHANGELOG.md" | awk -v version="$version" -v date="$date" '
-        /^ ? ? ?(```|~~~)/ {
-            marker = $0
-            sub(/^ */, "", marker)
-            char = substr(marker, 1, 1)
-            match(marker, /^`+|^~+/)
-            markerWidth = RLENGTH
-            if (!fence) {
-                fence = char
-                width = markerWidth
-            } else if (char == fence && markerWidth >= width && substr(marker, markerWidth + 1) ~ /^[[:space:]]*$/) {
-                fence = ""
-            }
-            if (found) { started = 1; print }
-            next
+function render_changelog {
+    local mode=$1 version=$2 date=$3 work=${4:-}
+    awk -v mode="$mode" -v version="$version" -v date="$date" -v template="$work/template" -v historyFile="$work/history-line" '
+        # Prepare the new release and its next template, or read the notes from a tag.
+        function fail(message) {
+            print "ERROR: " message > "/dev/stderr"
+            failed = 1
+            exit 1
         }
-        !fence && /^##[[:space:]]+[0-9]+\.[0-9]+\.[0-9]+/ {
-            if (found) exit
+
+        function fenced(line,    marker, char, width) {
+            if (line ~ /^ ? ? ?(```|~~~)/) {
+                marker = line
+                sub(/^ */, "", marker)
+                char = substr(marker, 1, 1)
+                match(marker, /^`+|^~+/)
+                width = RLENGTH
+                if (!fence) {
+                    fence = char
+                    fenceWidth = width
+                } else if (char == fence && width >= fenceWidth && substr(marker, width + 1) ~ /^[[:space:]]*$/) {
+                    fence = ""
+                }
+                return 1
+            }
+            return fence != ""
+        }
+
+        function release_heading(line) {
+            if (!sub(/^##?[[:blank:]]+/, "", line)) return 0
+            sub(/[[:space:]]+$/, "", line)
+            return line == "Unreleased" || line ~ /^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?([[:blank:]]*-[[:blank:]]*([0-9]+-[0-9]+-[0-9]+|unreleased))?$/
+        }
+
+        function flush_section() {
+            if (hasContent) notes = notes section
+            section = ""
+            hasContent = 0
+        }
+
+        function write_template(    i, n, standard, label) {
+            print level " Unreleased" > template
+            n = split("ADDED: CHANGED: REMOVED: FIXED:", standard, " ")
+            # A complete project template can have its own ordering and categories.
+            for (i = 1; i <= n; i++) {
+                if (!(standard[i] in seen)) break
+            }
+            if (i <= n) {
+                for (i = 1; i <= n; i++) {
+                    print "\n" standard[i] > template
+                    printed[standard[i]] = 1
+                }
+            }
+            for (i = 1; i <= count; i++) {
+                label = labels[i]
+                if (!(label in printed)) print "\n" label > template
+            }
+            print "" > template
+            close(template)
+        }
+
+        function finish_entry() {
+            flush_section()
+            sub(/^([[:blank:]]*\n)+/, "", notes)
+            sub(/(\n[[:blank:]]*)+$/, "", notes)
+            if (notes == "") fail("The first changelog entry has no release notes.")
+            if (mode == "prepare") write_template()
+            print notes
+        }
+
+        !level {
+            if ($0 ~ /^[[:space:]]*$/) next
+            level = $1
             heading = $0
-            sub(/^##[[:space:]]*/, "", heading)
-            if (substr(heading, 1, length(version)) == version) {
-                suffix = substr(heading, length(version) + 1)
-                if (sub(/^[[:space:]]*-[[:space:]]*/, "", suffix) && suffix == date) found = 1
-            }
+            sub(/^##?[[:blank:]]+/, "", heading)
+            sub(/[[:space:]]+$/, "", heading)
+            expected = mode == "prepare" ? "Unreleased" : version " - " date
+            if ((level != "#" && level != "##") || heading != expected)
+                fail("The first changelog entry must be headed \"# " expected "\" or \"## " expected "\".")
             next
         }
-        found && (started || /[^[:space:]]/) { started = 1; print }
-        END { if (!found) exit 1 }
+
+        # Consume the rest of a tagged changelog so git show can finish writing its pipe.
+        history { next }
+
+        {
+            code = fenced($0)
+            if (!code && release_heading($0)) {
+                finish_entry()
+                history = 1
+                if (mode == "prepare") {
+                    print NR > historyFile
+                    exit
+                }
+                next
+            }
+            if (mode == "prepare" && !code && /^[A-Z][A-Z0-9 -]*:[[:space:]]*$/) {
+                flush_section()
+                label = $0
+                sub(/[[:space:]]+$/, "", label)
+                if (!(label in seen)) {
+                    seen[label] = 1
+                    labels[++count] = label
+                }
+                section = $0 "\n"
+                next
+            }
+            if (!code && /^#+[[:blank:]]+/) flush_section()
+            section = section $0 "\n"
+            if (code || ($0 !~ /^[[:space:]]*$/ && $0 !~ /^[[:blank:]]*[-*+][[:blank:]]*$/))
+                hasContent = 1
+        }
+
+        END {
+            if (!failed && !level) fail("CHANGELOG.md has no entries.")
+            if (!failed && !history) finish_entry()
+        }
     '
 }
 
+function commit_changelog {
+    local previous=$1 next=$2 subject=$3
+    cmp -s "$previous" CHANGELOG.md || error "CHANGELOG.md changed during the release. Review it before continuing."
+    cat "$next" > CHANGELOG.md
+    if ! git commit "$commit_signing" --only -m "$subject" -- CHANGELOG.md; then
+        if cmp -s "$next" CHANGELOG.md; then
+            cat "$previous" > CHANGELOG.md
+        fi
+        error "Could not commit '$subject'."
+    fi
+}
+
 function publish_github_release {
-    local version=$1 release_date=$2 notes remote url repository
+    local version=$1 release_date=$2 remote=$3 notes url repository
     local -a options=()
     command -v gh >/dev/null || error "Install the GitHub CLI (gh) to publish the GitHub Release. The tag is already published."
-    notes=$(changelog_section "$version" "$version" "$release_date") || error "Cannot read the release notes from tag $version."
-    [[ "$notes" =~ [^[:space:]] ]] || error "The changelog section for $version is empty."
+    notes=$(git show "refs/tags/$version:CHANGELOG.md" | render_changelog notes "$version" "$release_date") || error "Cannot read the release notes from tag $version."
 
     if [[ -n ${GH_REPO:-} ]]; then
         repository=$GH_REPO
     else
-        remote=$(git for-each-ref --format='%(push:remotename)' "$(git symbolic-ref HEAD)")
-        url=$(git remote get-url --push "${remote:-origin}")
+        url=$(git remote get-url --push "$remote")
         if [[ $url =~ ^(https?://([^/@]+@)?|ssh://([^/@]+@)?|[^/@:]+@)([^/:]+)[:/]([^/]+/[^/]+)/?$ ]]; then
             repository="${BASH_REMATCH[4]}/${BASH_REMATCH[5]%.git}"
         else
@@ -104,53 +202,71 @@ Commands:
     exit 0
 }
 
-function command_release {
+function command_release() (
+    local root branch version release_date work level original_commit bump_commit remote destination
+    root=$(git rev-parse --show-toplevel) || error "Run Releaser in a Git working tree."
+    cd "$root"
+    branch=$(git symbolic-ref --quiet HEAD) || error "Check out the branch you want to release."
+    original_commit=$(git rev-parse HEAD)
+    [[ -f CHANGELOG.md && ! -L CHANGELOG.md ]] || error "Expected a regular CHANGELOG.md at the repository root."
+    work=$(mktemp -d)
+    trap 'rm -rf "$work"' EXIT
+    cp CHANGELOG.md "$work/original"
+    render_changelog prepare "" "" "$work" < "$work/original" > "$work/notes"
+
     print_last_version
-
-    read -p "Which version do you wish to release? " -r
-    local version=$REPLY
-
+    read -p "Which version do you wish to release? " -r version
     validate_version "$version"
+    if git show-ref --verify --quiet "refs/tags/$version"; then
+        error "Tag '$version' already exists."
+    fi
 
-    echo -e "\n\
-CHECKLIST:
+    echo -e "\nCHECKLIST:
     - Update read me
     - Update change log
     - Run the tests
-    - Check integration statuses
-"
-
-    read -p "Do you wish to create the tag '$version' (y/n)? " -n 1 -r
+    - Check integration statuses\n"
+    read -p "Commit 'Release $version', tag it and open the next changelog entry (y/n)? " -n 1 -r
     echo
-    if [[ ! $REPLY =~ ^[Yy]$ ]]
-    then
-        exit 1
-    fi
+    [[ $REPLY =~ ^[Yy]$ ]] || exit 1
 
-    echo -e "\nVALIDATING..."
-    local release_date
+    [[ $(git symbolic-ref --quiet HEAD) == "$branch" && $(git rev-parse HEAD) == "$original_commit" ]] || error "The release branch changed. Restart the release."
     release_date=$(date +%Y-%m-%d)
-    changelog_section HEAD "$version" "$release_date" >/dev/null || error "Commit the CHANGELOG.md section for version $version dated $release_date before tagging."
-    echo "    - The CHANGELOG.md file has been validated successfully"
-
-    git tag ${signing:+ -s} -m "Release version $version" "$version"
-
-    echo -e "\nSUCCESSFULLY CREATED TAG: $version.\n";
-
-    read -p "Do you wish to publish the tag '$version' (y/n)? " -n 1 -r
-    echo
-    if [[ ! $REPLY =~ ^[Yy]$ ]]
-    then
-        exit 1
+    read -r level _ < "$work/template"
+    {
+        printf '%s %s - %s\n\n' "$level" "$version" "$release_date"
+        cat "$work/notes"
+        if [[ -f $work/history-line ]]; then
+            printf '\n'
+            tail -n "+$(cat "$work/history-line")" "$work/original"
+        fi
+    } > "$work/release"
+    if ! git ls-files --error-unmatch -- CHANGELOG.md >/dev/null 2>&1; then
+        git add --intent-to-add -- CHANGELOG.md
     fi
+    commit_changelog "$work/original" "$work/release" "Release $version"
+    git tag "$tag_signing" -m "Release version $version" "$version"
+    cat "$work/release" >> "$work/template"
+    commit_changelog "$work/release" "$work/template" "Bump version"
+    bump_commit=$(git rev-parse HEAD)
 
-    git push --follow-tags
+    read -p "Push the two commits and the tag '$version' (y/n)? " -n 1 -r
+    echo
+    [[ $REPLY =~ ^[Yy]$ ]] || exit 1
+    [[ $(git rev-parse "$branch") == "$bump_commit" ]] || error "The release branch changed before publication."
+    remote=$(git for-each-ref --format='%(push:remotename)' "$branch")
+    remote=${remote:-origin}
+    destination=$(git for-each-ref --format='%(push:remoteref)' "$branch")
+    if [[ -z $destination && $(git config --get push.default) == upstream ]]; then
+        destination=$(git for-each-ref --format='%(upstream:remoteref)' "$branch")
+    fi
+    git push --atomic --no-follow-tags "$remote" "$bump_commit:${destination:-$branch}" "refs/tags/$version"
 
     if read -p "Publish a GitHub Release for '$version' from its changelog (y/N)? " -n 1 -r && [[ $REPLY =~ ^[Yy]$ ]]; then
         echo
-        publish_github_release "$version" "$release_date"
+        publish_github_release "$version" "$release_date" "$remote"
     fi
-}
+)
 
 case $1 in
     --help|-h) command_help;;
@@ -158,8 +274,8 @@ case $1 in
     release)
         shift
         case "$1" in
-            "") signing="1";;
-            --no-signing) shift; signing="";;
+            "") commit_signing=-S; tag_signing=-s;;
+            --no-signing) commit_signing=--no-gpg-sign; tag_signing=--no-sign;;
             *) echo "Unknown option: $*"; command_help;;
         esac
 
