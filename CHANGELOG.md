@@ -17,6 +17,8 @@ DEPRECATED:
 
 FIXED:
 
+- Report version 1.3.0 when running `releaser --version`.
+
 ## 1.2.0 - 2019-04-09
 
 ADDED:
