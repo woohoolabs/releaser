@@ -1,4 +1,4 @@
-## Unreleased
+## 1.3.0 - 2026-12-11
 
 ADDED:
 
@@ -10,10 +10,6 @@ CHANGED:
 
 - Start CHANGELOG.md with `## Unreleased`. Use `ADDED:`, `CHANGED:`, `REMOVED:`, `DEPRECATED:` and `FIXED:` in that order when grouping notes. (__**BREAKING CHANGE**__)
 - Accept stable versions and prereleases with a case-sensitive `-betaN` or `-RCN` suffix, where `N` is one or more digits. (__**BREAKING CHANGE**__)
-
-REMOVED:
-
-DEPRECATED:
 
 FIXED:
 
