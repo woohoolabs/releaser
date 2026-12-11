@@ -30,7 +30,7 @@ chmod +x "$sandbox/bin/gh"
     printf '## 1.0.0 - 2000-01-01\n\nOld notes.\n'
     # Exceed a pipe buffer and preserve a historical file without a final newline.
     awk 'BEGIN { for (i = 1; i <= 5000; i++) print "- A historical changelog entry." }'
-    printf '\nFIXED:'
+    printf '\n# 0.9.0-alpha.1 - 1999-01-01\n\nBC BREAKS:\n\n- Historical change.'
 } > CHANGELOG.md
 git add CHANGELOG.md
 git commit -qm Initial
@@ -53,16 +53,14 @@ echo unstaged > unrelated
 git tag -am "Private experiment" local-only
 
 release() {
-    local version=$1 choice=$2 level=$3 previous=$4
+    local version=$1 choice=$2 previous=$3
     git show "$previous:CHANGELOG.md" > "$sandbox/history"
     {
-        printf '%s Unreleased\n\n' "$level"
+        printf '## Unreleased\n\n'
         cat <<'ENTRY'
 ADDED:
 
 - First entry.
-
-BC BREAKS:
 
 CHANGED:
 
@@ -72,11 +70,16 @@ CHANGED:
 
 ````markdown
 ## 0.1.0 - 2000-01-01
+BC BREAKS:
 FIXED:
 ```
 ````
 
 REMOVED:
+
+DEPRECATED:
+
+- Use the replacement API.
 
 FIXED:
 
@@ -110,9 +113,14 @@ ADDED:
 
 ````markdown
 ## 0.1.0 - 2000-01-01
+BC BREAKS:
 FIXED:
 ```
 ````
+
+DEPRECATED:
+
+- Use the replacement API.
 
 FIXED:
 
@@ -120,14 +128,14 @@ FIXED:
   Its explanation.
 NOTES
     {
-        printf '%s %s - %s\n\n' "$level" "$version" "$today"
+        printf '## %s - %s\n\n' "$version" "$today"
         cat "$sandbox/expected-notes"
         printf '\n'
         cat "$sandbox/history"
     } > "$sandbox/expected-release"
     git show "$release_commit:CHANGELOG.md" | diff -u "$sandbox/expected-release" -
     {
-        printf '%s Unreleased\n\nADDED:\n\nBC BREAKS:\n\nCHANGED:\n\nREMOVED:\n\nFIXED:\n\n' "$level"
+        printf '## Unreleased\n\nADDED:\n\nCHANGED:\n\nREMOVED:\n\nDEPRECATED:\n\nFIXED:\n\n'
         cat "$sandbox/expected-release"
     } > "$sandbox/expected-next"
     diff -u "$sandbox/expected-next" CHANGELOG.md
@@ -151,15 +159,28 @@ printf '# Changelog\n\n## Unreleased\n\n- Item\n' > CHANGELOG.md
 reject 1.0.1 'first changelog entry'
 printf '## Unreleased\n\nADDED:\n\nFIXED:\n-\n' > CHANGELOG.md
 reject 1.0.1 'no release notes'
-printf '# Unreleased\n- New entry\n' > CHANGELOG.md
+for heading in '# Unreleased' '### Unreleased' '## unreleased'; do
+    printf '%s\n- New entry\n' "$heading" > CHANGELOG.md
+    reject 1.0.1 'first changelog entry'
+done
+printf '## Unreleased\n\nBC BREAKS:\n\n- Item\n' > CHANGELOG.md
+reject 1.0.1 'Unknown changelog section BC BREAKS:'
+printf '## Unreleased\n\nFIXED:\n- Fix\n\nDEPRECATED:\n- Old API\n' > CHANGELOG.md
+reject 1.0.1 'Changelog sections must follow this order'
+
+printf '## Unreleased\n- New entry\n' > CHANGELOG.md
+for version in 1.0 01.0.0 1.0.0-alpha1 1.0.0-Beta1 1.0.0-BETA1 1.0.0-rc1 1.0.0-Rc1 \
+    1.0.0-beta 1.0.0-RC 1.0.0-beta.1 1.0.0-RC-1 1.0.0-beta1a 1.0.0-beta1-RC1 1.0.0+build 1.0.0-RC1+build; do
+    reject "$version" 'Invalid version'
+done
 reject 1.0.0 'already exists'
 if run_release 1.0.1 n; then exit 1; fi
 test "$(git rev-parse HEAD)" = "$(git rev-parse 1.0.0)"
-test "$(head -1 CHANGELOG.md)" = '# Unreleased'
+test "$(head -1 CHANGELOG.md)" = '## Unreleased'
 
-release 1.0.1 n '#' 1.0.0
+release 1.0.1 n 1.0.0
 test ! -f arguments
-release 1.1.0 y '##' 1.0.1
+release 1.1.0 y 1.0.1
 printf '%s\n' release create 1.1.0 --repo example/project --verify-tag --title 1.1.0 --notes-file - > expected
 diff -u expected arguments
 diff -u "$sandbox/expected-notes" notes
@@ -171,7 +192,9 @@ STUB
 chmod +x "$sandbox/bin/test-ssh"
 export GIT_SSH_COMMAND="$sandbox/bin/test-ssh" GIT_SSH_VARIANT=ssh
 git remote set-url origin ssh://git@github.com/example/project.git
-release 1.2.0-beta.1 y '##' 1.1.0
+release 1.2.0-beta1 y 1.1.0
+grep -qx -- '--prerelease' arguments
+release 1.2.0-RC12 y 1.2.0-beta1
 grep -qx -- '--prerelease' arguments
 grep -qx -- 'github.com/example/project' arguments
 
@@ -179,20 +202,20 @@ grep -qx -- 'github.com/example/project' arguments
 # tag and both commits local, and leaves the next entry ready to fill.
 published_head=$(git rev-parse HEAD)
 rm arguments
-printf '# Unreleased\n\nFree-form release notes.\n' > CHANGELOG.md
+printf '## Unreleased\n\nFree-form release notes.\n' > CHANGELOG.md
 if run_release 2.0.0 yn; then exit 1; fi
 test "$(git rev-parse HEAD^)" = "$(git rev-parse '2.0.0^{}')"
 test "$(git log -1 --format=%s)" = "Bump version"
 test "$(remote_git rev-parse refs/heads/main)" = "$published_head"
 if remote_git show-ref --verify --quiet refs/tags/2.0.0; then exit 1; fi
 test ! -f arguments
-printf '# Unreleased\n\nADDED:\n\nCHANGED:\n\nREMOVED:\n\nFIXED:\n\n# 2.0.0 - %s\n\nFree-form release notes.\n' "$today" > expected
+printf '## Unreleased\n\nADDED:\n\nCHANGED:\n\nREMOVED:\n\nDEPRECATED:\n\nFIXED:\n\n## 2.0.0 - %s\n\nFree-form release notes.\n' "$today" > expected
 diff -u expected CHANGELOG.md
 reject 2.0.1 'no release notes'
 
 # An existing tag on the destination must not advance the remote branch.
 remote_git tag 2.0.1 refs/heads/main
-printf '# Unreleased\n\nFIXED:\n\n- Item\n' > CHANGELOG.md
+printf '## Unreleased\n\nFIXED:\n\n- Item\n' > CHANGELOG.md
 if run_release 2.0.1 yyy; then exit 1; fi
 test "$(remote_git rev-parse refs/heads/main)" = "$published_head"
 test "$(remote_git rev-parse refs/tags/2.0.1)" = "$(remote_git rev-parse refs/heads/main)"

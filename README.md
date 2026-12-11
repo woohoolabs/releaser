@@ -34,8 +34,8 @@ You can also download the source code of the repository.
 Run Releaser from a Git working tree. By default, Git signs both release commits and the annotated tag.
 Configure Git signing on your machine, or pass `--no-signing` to create them unsigned.
 
-Start CHANGELOG.md with `# Unreleased` or `## Unreleased` and add the notes for the release under that heading.
-Releaser retains that heading level when it writes the release and the next template.
+Start CHANGELOG.md with `## Unreleased`. When grouping notes into sections, use `ADDED:`, `CHANGED:`,
+`REMOVED:`, `DEPRECATED:` and `FIXED:` in that order. You can omit unused sections.
 
 ```markdown
 ## Unreleased
@@ -49,16 +49,16 @@ FIXED:
 ## 1.0.0 - 2025-01-01
 ```
 
-Run the following command and enter the version you want to release.
+Run the following command and enter a version such as `1.2.0`, `1.2.0-beta1` or `1.2.0-RC2`.
+The optional suffix starts with `-beta` or `-RC` and ends with one or more digits. The spelling is case-sensitive.
 
 ```bash
 $ ./vendor/bin/releaser release
 ```
 
 1. On confirmation, Releaser commits CHANGELOG.md as `Release <version>` and tags that commit. The heading becomes
-   `<version> - YYYY-MM-DD` using the current date. Empty categories are removed from this entry.
-2. Releaser creates a second commit, `Bump version`, which opens the next `Unreleased` entry. Its template includes
-   `ADDED:`, `CHANGED:`, `REMOVED:` and `FIXED:`, plus any custom categories from the entry just released.
+   `## <version> - YYYY-MM-DD` using the current date. Empty categories are removed from this entry.
+2. Releaser creates a second commit, `Bump version`, which opens the next `## Unreleased` entry with all five empty sections.
 3. Confirm the push to publish the branch and tag together. Declining keeps both commits and the tag local.
 4. Answer the final prompt with `y` to publish a GitHub Release using the notes from the tagged CHANGELOG.md.
    This step uses the authenticated GitHub CLI and marks prerelease versions as prereleases.

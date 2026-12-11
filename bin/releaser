@@ -2,7 +2,7 @@
 set -eo pipefail
 
 RELEASER_VERSION=1.0.0
-SEMVER_REGEX="^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(\\-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"
+CHANGELOG_SECTIONS=(ADDED: CHANGED: REMOVED: DEPRECATED: FIXED:)
 
 function error {
     echo -e "ERROR: $1" >&2
@@ -16,18 +16,21 @@ function print_last_version {
 }
 
 function validate_version {
-    local version=$1
-    if [[ "$version" =~ $SEMVER_REGEX ]]; then
-        :
-    else
-        error "version $version does not match the semver scheme 'X.Y.Z(-PRERELEASE)(+BUILD)'. See help for more information."
+    local version=$1 number='(0|[1-9][0-9]*)'
+    local pattern="^${number}\.${number}\.${number}(-(beta|RC)[0-9]+)?$"
+    shopt -u nocasematch
+    if [[ ! $version =~ $pattern ]]; then
+        error "Invalid version '$version'. Expected X.Y.Z, X.Y.Z-betaN or X.Y.Z-RCN, where N is one or more digits."
     fi
 }
 
 function render_changelog {
     local mode=$1 version=$2 date=$3 work=${4:-}
-    awk -v mode="$mode" -v version="$version" -v date="$date" -v template="$work/template" -v historyFile="$work/history-line" '
-        # Prepare the new release and its next template, or read the notes from a tag.
+    awk -v mode="$mode" -v version="$version" -v date="$date" -v sections="${CHANGELOG_SECTIONS[*]}" -v historyFile="$work/history-line" '
+        BEGIN {
+            count = split(sections, labels, " ")
+            for (i = 1; i <= count; i++) position[labels[i]] = i
+        }
         function fail(message) {
             print "ERROR: " message > "/dev/stderr"
             failed = 1
@@ -53,9 +56,11 @@ function render_changelog {
         }
 
         function release_heading(line) {
-            if (!sub(/^##?[[:blank:]]+/, "", line)) return 0
             sub(/[[:space:]]+$/, "", line)
-            return line == "Unreleased" || line ~ /^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?([[:blank:]]*-[[:blank:]]*([0-9]+-[0-9]+-[0-9]+|unreleased))?$/
+            if (line == "## Unreleased") return 1
+            # Numeric headings can belong to releases written by earlier versions.
+            if (!sub(/^##?[[:blank:]]+/, "", line)) return 0
+            return line ~ /^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?([[:blank:]]*-[[:blank:]]*([0-9]+-[0-9]+-[0-9]+|unreleased))?$/
         }
 
         function flush_section() {
@@ -64,45 +69,22 @@ function render_changelog {
             hasContent = 0
         }
 
-        function write_template(    i, n, standard, label) {
-            print level " Unreleased" > template
-            n = split("ADDED: CHANGED: REMOVED: FIXED:", standard, " ")
-            # A complete project template can have its own ordering and categories.
-            for (i = 1; i <= n; i++) {
-                if (!(standard[i] in seen)) break
-            }
-            if (i <= n) {
-                for (i = 1; i <= n; i++) {
-                    print "\n" standard[i] > template
-                    printed[standard[i]] = 1
-                }
-            }
-            for (i = 1; i <= count; i++) {
-                label = labels[i]
-                if (!(label in printed)) print "\n" label > template
-            }
-            print "" > template
-            close(template)
-        }
-
         function finish_entry() {
             flush_section()
             sub(/^([[:blank:]]*\n)+/, "", notes)
             sub(/(\n[[:blank:]]*)+$/, "", notes)
             if (notes == "") fail("The first changelog entry has no release notes.")
-            if (mode == "prepare") write_template()
             print notes
         }
 
-        !level {
+        !started {
             if ($0 ~ /^[[:space:]]*$/) next
-            level = $1
             heading = $0
-            sub(/^##?[[:blank:]]+/, "", heading)
             sub(/[[:space:]]+$/, "", heading)
-            expected = mode == "prepare" ? "Unreleased" : version " - " date
-            if ((level != "#" && level != "##") || heading != expected)
-                fail("The first changelog entry must be headed \"# " expected "\" or \"## " expected "\".")
+            expected = mode == "prepare" ? "## Unreleased" : "## " version " - " date
+            if (heading != expected)
+                fail("The first changelog entry must be headed \"" expected "\".")
+            started = 1
             next
         }
 
@@ -124,10 +106,9 @@ function render_changelog {
                 flush_section()
                 label = $0
                 sub(/[[:space:]]+$/, "", label)
-                if (!(label in seen)) {
-                    seen[label] = 1
-                    labels[++count] = label
-                }
+                if (!(label in position)) fail("Unknown changelog section " label)
+                if (position[label] < lastSection) fail("Changelog sections must follow this order: " sections)
+                lastSection = position[label]
                 section = $0 "\n"
                 next
             }
@@ -138,7 +119,7 @@ function render_changelog {
         }
 
         END {
-            if (!failed && !level) fail("CHANGELOG.md has no entries.")
+            if (!failed && !started) fail("CHANGELOG.md has no entries.")
             if (!failed && !history) finish_entry()
         }
     '
@@ -173,7 +154,7 @@ function publish_github_release {
         fi
     fi
 
-    if [[ ${version%%+*} == *-* ]]; then
+    if [[ $version == *-* ]]; then
         options+=(--prerelease)
     fi
     printf '%s\n' "$notes" | gh release create "$version" --repo "$repository" --verify-tag \
@@ -196,14 +177,14 @@ Options:
     -v, --version             Print the version of this tool.
     -h, --help                Print this help message.
 Commands:
-    release                   Interactively release a new version.
+    release                   Interactively release X.Y.Z, X.Y.Z-betaN or X.Y.Z-RCN.
 "
 
     exit 0
 }
 
 function command_release() (
-    local root branch version release_date work level original_commit bump_commit remote destination
+    local root branch version release_date work original_commit bump_commit remote destination
     root=$(git rev-parse --show-toplevel) || error "Run Releaser in a Git working tree."
     cd "$root"
     branch=$(git symbolic-ref --quiet HEAD) || error "Check out the branch you want to release."
@@ -232,9 +213,8 @@ function command_release() (
 
     [[ $(git symbolic-ref --quiet HEAD) == "$branch" && $(git rev-parse HEAD) == "$original_commit" ]] || error "The release branch changed. Restart the release."
     release_date=$(date +%Y-%m-%d)
-    read -r level _ < "$work/template"
     {
-        printf '%s %s - %s\n\n' "$level" "$version" "$release_date"
+        printf '## %s - %s\n\n' "$version" "$release_date"
         cat "$work/notes"
         if [[ -f $work/history-line ]]; then
             printf '\n'
@@ -246,7 +226,11 @@ function command_release() (
     fi
     commit_changelog "$work/original" "$work/release" "Release $version"
     git tag "$tag_signing" -m "Release version $version" "$version"
-    cat "$work/release" >> "$work/template"
+    {
+        printf '## Unreleased\n\n'
+        printf '%s\n\n' "${CHANGELOG_SECTIONS[@]}"
+        cat "$work/release"
+    } > "$work/template"
     commit_changelog "$work/release" "$work/template" "Bump version"
     bump_commit=$(git rev-parse HEAD)
 
